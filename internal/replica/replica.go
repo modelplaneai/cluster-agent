@@ -58,8 +58,8 @@ type Inputs struct {
 
 // An Observation is what's true of a replica.
 type Observation struct {
-	// Pods are the replica's pods that haven't run to completion, sorted by
-	// name.
+	// Pods are the replica's pods that haven't run to completion or started
+	// terminating, sorted by name.
 	Pods []Pod
 
 	// Devices are the devices allocated to the replica's pods, sorted.
@@ -164,7 +164,7 @@ func Observe(inputs Inputs) Observation {
 	// Several pods can share a claim.
 	allocated := map[*resourcev1.ResourceClaim]bool{}
 	for _, p := range inputs.Pods {
-		if Finished(p) {
+		if Finished(p) || Terminating(p) {
 			continue
 		}
 		pod := ObservePod(p)
@@ -271,6 +271,14 @@ func poolNodes(counts map[poolNode]map[string]int32) map[string][]Node {
 // longer one of its replica's pods.
 func Finished(p corev1.Pod) bool {
 	return p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
+}
+
+// Terminating returns true if the pod is being deleted. A replica that returns
+// to a cluster it left finds its old pods still bound to nodes until they exit.
+// They aren't part of its new placement, and counting them would report the
+// replica bound before its new pods exist.
+func Terminating(p corev1.Pod) bool {
+	return p.DeletionTimestamp != nil
 }
 
 // ObservePod returns what's true of a pod.

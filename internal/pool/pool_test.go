@@ -833,3 +833,78 @@ func TestLatestScaleUpEvents(t *testing.T) {
 		})
 	}
 }
+
+func TestUnschedulablePods(t *testing.T) {
+	eventTime := time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)
+	deleted := metav1.NewTime(eventTime)
+	unschedulable := corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable}}}
+
+	type args struct {
+		pool   string
+		pods   []corev1.Pod
+		events []corev1.Event
+	}
+
+	cases := map[string]struct {
+		reason string
+		args   args
+		want   []UnschedulablePod
+	}{
+		"Unschedulable": {
+			reason: "A pod pinned to the pool that the scheduler can't place should report the autoscaler's verdict on it.",
+			args: args{
+				pool: "gpu",
+				pods: []corev1.Pod{{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "llama-0", UID: "llama-0"},
+					Spec:       corev1.PodSpec{NodeSelector: map[string]string{LabelPool: "gpu"}},
+					Status:     unschedulable,
+				}},
+				events: []corev1.Event{{
+					ObjectMeta:     metav1.ObjectMeta{Namespace: "ml", Name: "llama-0.nope"},
+					InvolvedObject: corev1.ObjectReference{UID: "llama-0"},
+					Reason:         eventNotTriggerScaleUp,
+					Message:        "pod didn't trigger scale-up",
+					LastTimestamp:  metav1.NewTime(eventTime),
+				}},
+			},
+			want: []UnschedulablePod{{
+				NamespacedName: types.NamespacedName{Namespace: "ml", Name: "llama-0"},
+				ScaleUp:        ScaleUpNotTriggered,
+				ScaleUpMessage: "pod didn't trigger scale-up",
+			}},
+		},
+		"Terminating": {
+			reason: "A terminating pod isn't waiting for a node, so it shouldn't keep reporting that the pool's scale up is blocked.",
+			args: args{
+				pool: "gpu",
+				pods: []corev1.Pod{{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "llama-0", UID: "llama-0", DeletionTimestamp: &deleted},
+					Spec:       corev1.PodSpec{NodeSelector: map[string]string{LabelPool: "gpu"}},
+					Status:     unschedulable,
+				}},
+			},
+			want: nil,
+		},
+		"OtherPool": {
+			reason: "A pod pinned to another pool shouldn't count.",
+			args: args{
+				pool: "gpu",
+				pods: []corev1.Pod{{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "llama-0", UID: "llama-0"},
+					Spec:       corev1.PodSpec{NodeSelector: map[string]string{LabelPool: "cpu"}},
+					Status:     unschedulable,
+				}},
+			},
+			want: nil,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := UnschedulablePods(tc.args.pool, tc.args.pods, tc.args.events)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("\n%s\nUnschedulablePods(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}

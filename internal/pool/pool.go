@@ -406,12 +406,14 @@ func Free(byClass []Devices, m Membership) map[string]FreeDevices {
 
 // UnschedulablePods returns the unschedulable pods pinned to the named pool by
 // a modelplane.ai/pool node selector, sorted, with the cluster autoscaler's
-// latest verdict on each.
+// latest verdict on each. A terminating pod isn't waiting for a node, so it
+// doesn't count.
 func UnschedulablePods(pool string, pods []corev1.Pod, events []corev1.Event) []UnschedulablePod {
 	latest := LatestScaleUpEvents(events)
 	var unschedulable []UnschedulablePod
 	for _, pod := range pods {
-		if pod.Spec.NodeSelector[LabelPool] != pool || !IsUnschedulable(pod) {
+		// A pod with a deletionTimestamp is terminating, as replica.Terminating says.
+		if pod.Spec.NodeSelector[LabelPool] != pool || pod.DeletionTimestamp != nil || !IsUnschedulable(pod) {
 			continue
 		}
 		pp := UnschedulablePod{

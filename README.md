@@ -144,7 +144,9 @@ node. A replica over a cap keeps the nodes or classes with the most devices,
 breaking ties by name. A device counts once toward the class its ResourceClaim requested it from, however
 many pods share the claim. Devices that no node publishes, like a
 network-attached device, don't appear. To find pods that aren't bound yet,
-compare `pods.total` with `pods.scheduled`.
+compare `pods.total` with `pods.scheduled`. A pod that is being deleted is in
+neither count, and its devices aren't listed, so a replica that returns to a
+cluster it left isn't reported scheduled by its old pods.
 
 The agent records when it first saw each ResourceClaim allocated. A pool and a
 replica each report the latest of those times for their claims on the pool as

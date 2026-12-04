@@ -367,6 +367,43 @@ func TestObserve(t *testing.T) {
 			},
 			want: Observation{},
 		},
+		"Terminating": {
+			reason: "A replica that returned to a cluster it left shouldn't report the old pods still bound there, nor the devices their claims still hold, or it would look scheduled before its new pod is.",
+			in: Inputs{
+				Pods: []corev1.Pod{
+					{
+						ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "llama-0-old", DeletionTimestamp: new(metav1.NewTime(start))},
+						Spec: corev1.PodSpec{
+							NodeName:       "node-a",
+							ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: new("llama-0-old-gpu")}},
+						},
+						Status: corev1.PodStatus{
+							Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+						},
+					},
+					{
+						ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "llama-0-new"},
+					},
+				},
+				Claims: []resourcev1.ResourceClaim{{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "llama-0-old-gpu", UID: "llama-0-old-gpu"},
+					Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+						Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{
+							{Request: "gpu", Driver: "gpu.nvidia.com", Pool: "node-a", Device: "gpu-0"},
+						}},
+					}},
+				}},
+				Slices: []resourcev1.ResourceSlice{{Spec: resourcev1.ResourceSliceSpec{
+					Driver:   "gpu.nvidia.com",
+					Pool:     resourcev1.ResourcePool{Name: "node-a", ResourceSliceCount: 1},
+					NodeName: new("node-a"),
+					Devices:  []resourcev1.Device{{Name: "gpu-0"}},
+				}}},
+				NodePools:   map[string]string{"node-a": "gpu"},
+				AllocatedAt: map[types.UID]time.Time{"llama-0-old-gpu": start},
+			},
+			want: Observation{Pods: []Pod{{Name: "llama-0-new", Scheduling: Pending}}},
+		},
 		"SeveralPools": {
 			reason: "A replica should report the latest allocation of its claims on each pool, and sum its devices on each node across its pods, but not report a node in no pool.",
 			in: Inputs{
