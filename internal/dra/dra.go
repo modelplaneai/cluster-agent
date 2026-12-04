@@ -19,6 +19,8 @@ limitations under the License.
 package dra
 
 import (
+	"strings"
+
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/utils/ptr"
 )
@@ -80,17 +82,73 @@ func Devices(slices []resourcev1.ResourceSlice) map[DeviceID]Device {
 // allocated for admin access remains free for other claims, so Allocations
 // omits it.
 func Allocations(c *resourcev1.ResourceClaim) []DeviceID {
+	results := held(c)
+	ids := make([]DeviceID, 0, len(results))
+	for _, r := range results {
+		ids = append(ids, deviceID(r))
+	}
+	return ids
+}
+
+// ClassByDevice returns the DeviceClass each device a ResourceClaim has
+// allocated was requested from. It covers the devices Allocations returns,
+// except that it omits one whose request the claim's spec doesn't name. A
+// scheduler only allocates for requests the spec names, so that means a
+// malformed claim. Omitting the device keeps one such claim from failing the
+// whole observation.
+func ClassByDevice(c *resourcev1.ResourceClaim) map[DeviceID]string {
+	classes := map[DeviceID]string{}
+	for _, r := range held(c) {
+		if class, ok := requestClass(c, r.Request); ok {
+			classes[deviceID(r)] = class
+		}
+	}
+	return classes
+}
+
+// held returns the claim's allocation results, less those for devices
+// allocated for admin access.
+func held(c *resourcev1.ResourceClaim) []resourcev1.DeviceRequestAllocationResult {
 	if c.Status.Allocation == nil {
 		return nil
 	}
-	ids := make([]DeviceID, 0, len(c.Status.Allocation.Devices.Results))
+	var results []resourcev1.DeviceRequestAllocationResult
 	for _, r := range c.Status.Allocation.Devices.Results {
-		if ptr.Deref(r.AdminAccess, false) {
+		if !ptr.Deref(r.AdminAccess, false) {
+			results = append(results, r)
+		}
+	}
+	return results
+}
+
+func deviceID(r resourcev1.DeviceRequestAllocationResult) DeviceID {
+	return DeviceID{Driver: r.Driver, Pool: r.Pool, Device: r.Device}
+}
+
+// requestClass returns the DeviceClass the named request asks for. An
+// allocation result names an alternative in a request's firstAvailable list as
+// request/alternative. A request either asks for exactly one class or lists
+// alternatives, so requestClass returns false only for a request the spec
+// doesn't name.
+func requestClass(c *resourcev1.ResourceClaim, request string) (string, bool) {
+	name, alternative, isAlternative := strings.Cut(request, "/")
+	for _, r := range c.Spec.Devices.Requests {
+		if r.Name != name {
 			continue
 		}
-		ids = append(ids, DeviceID{Driver: r.Driver, Pool: r.Pool, Device: r.Device})
+		if !isAlternative {
+			if r.Exactly == nil {
+				return "", false
+			}
+			return r.Exactly.DeviceClassName, true
+		}
+		for _, s := range r.FirstAvailable {
+			if s.Name == alternative {
+				return s.DeviceClassName, true
+			}
+		}
 	}
-	return ids
+	return "", false
 }
 
 // Tainted returns true if the device has a taint that keeps new claims from

@@ -34,6 +34,7 @@ spec:
         imagePullPolicy: {{ .Values.image.pullPolicy }}
         args:
         - --observation-delay={{ .Values.observationDelay }}
+        - --scale-up-block-hold={{ .Values.scaleUpBlockHold }}
         - --tolerated-taints={{ join "," .Values.toleratedTaints }}
         {{- if .Values.debug }}
         - --debug

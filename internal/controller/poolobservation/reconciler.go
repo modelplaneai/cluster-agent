@@ -78,6 +78,8 @@ type Reconciler struct {
 	record   *allocation.Record
 	observer PoolObserver
 	log      *slog.Logger
+	now      func() time.Time
+	hold     time.Duration
 }
 
 // A ReconcilerOption configures a Reconciler.
@@ -94,6 +96,19 @@ func WithPoolObserver(o PoolObserver) ReconcilerOption {
 	return func(r *Reconciler) { r.observer = o }
 }
 
+// WithClock sets the Reconciler's clock. It uses time.Now by default.
+func WithClock(now func() time.Time) ReconcilerOption {
+	return func(r *Reconciler) { r.now = now }
+}
+
+// WithScaleUpBlockHold sets how long a pool's scale-up stays blocked after the
+// cluster autoscaler last said it couldn't add a node. The Reconciler holds
+// nothing by default, so a pool is blocked only while a pod it can't add a
+// node for is unschedulable.
+func WithScaleUpBlockHold(d time.Duration) ReconcilerOption {
+	return func(r *Reconciler) { r.hold = d }
+}
+
 // NewReconciler returns a Reconciler that reads and writes through the
 // supplied client, and reads ResourceClaims through the supplied Record.
 func NewReconciler(c client.Client, record *allocation.Record, opts ...ReconcilerOption) *Reconciler {
@@ -102,6 +117,7 @@ func NewReconciler(c client.Client, record *allocation.Record, opts ...Reconcile
 		record:   record,
 		observer: pool.NewObserver(),
 		log:      slog.New(slog.DiscardHandler),
+		now:      time.Now,
 	}
 	for _, fn := range opts {
 		fn(r)
@@ -226,7 +242,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		return reconcile.Result{}, ApplyStatus(ctx, r.client, req.NamespacedName, s)
 	}
 
-	err = ApplyStatus(ctx, r.client, req.NamespacedName, Status(observation.Status, observation.GetGeneration(), o))
+	now := r.now()
+	status := Status(observation.Status, observation.GetGeneration(), o, now, r.hold)
+	err = ApplyStatus(ctx, r.client, req.NamespacedName, status)
 	if kerrors.IsInvalid(err) {
 		// The API server rejects a status that exceeds the schema's bounds,
 		// and will until the pool changes.
@@ -239,6 +257,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 
 	log.Debug("Applied status", "pool", name)
+
+	// Nothing changes in the cluster when a hold ends, so nothing would
+	// trigger the reconcile that reports it.
+	if t := status.LastScaleUpBlockedTime; t != nil && now.Before(t.Add(r.hold)) {
+		return reconcile.Result{RequeueAfter: t.Add(r.hold).Sub(now)}, nil
+	}
 	return reconcile.Result{}, nil
 }
 

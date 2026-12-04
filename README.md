@@ -55,6 +55,7 @@ status:
       gpu.nvidia.com: 1
     nodes: 1
   lastAllocationTime: "2026-10-20T10:05:40.318204Z"
+  lastScaleUpBlockedTime: "2026-10-20T10:07:12Z"
 ```
 
 The fleet scheduler uses `nodesByFreeDevices` to check whether a replica fits
@@ -63,9 +64,22 @@ a pod claiming one GPU fits, and one claiming two doesn't. Nodes share a bucket
 only when they have the same number of free devices of every class, so a pod
 that claims GPUs and network devices fits only a node with enough of both. The
 histogram's size depends on devices per node, not on how many nodes the pool
-has. `ScaleUpBlocked` says the cluster autoscaler won't add a node for a pinned
-pod. The pool's `attributes` show what hardware it really has, to check against
+has. The pool's `attributes` show what hardware it really has, to check against
 its InferenceClass.
+
+`ScaleUpBlocked` says the cluster autoscaler won't add a node for a pinned pod,
+so the pool's room to grow is empty. It's True while a pod's latest
+cluster-autoscaler event is `NotTriggerScaleUp`, and for 10 minutes after the
+latest such event (`--scale-up-block-hold`), with reason
+`ScaleUpRecentlyBlocked`. The hold covers the gap after a replica stuck on a
+stocked-out pool gives up and its pods go: without it the pool would report room
+to grow again, and the scheduler would place the next replica there.
+`lastScaleUpBlockedTime` records the event's time, so an agent restart doesn't
+lose the hold. A `TriggeredScaleUp` event ends the hold early, unless another
+pod's latest event is `NotTriggerScaleUp`. The 10 minute default is twice the
+default 5 minute backoff the cluster autoscaler applies after a failed scale-up.
+The agent only reads cluster-autoscaler events, so on a cluster that runs
+another autoscaler, such as Karpenter, the condition never becomes True.
 
 A `ReplicaObservation` reports on the pods its selector matches.
 
@@ -106,6 +120,47 @@ fit might run on another cluster, but one that can't pull its image probably
 won't run anywhere. A scheduled replica also lists the DRA devices allocated to
 its pods, with each device's node and GPU UUID, and the pools those nodes are
 in.
+
+A replica's status looks like this when it's running. Each pool lists the
+nodes the replica's devices are on, and how many devices of each DeviceClass it
+uses on each. The fleet scheduler uses that to work out what removing the
+replica frees.
+
+```yaml
+status:
+  pods:
+    total: 2
+    scheduled: 2
+    ready: 2
+  devices:
+  - driver: gpu.nvidia.com
+    pool: ip-10-0-54-161.ec2.internal
+    device: gpu-2
+    nodeName: ip-10-0-54-161.ec2.internal
+    uuid: GPU-22d002d7-9f44-8df8-be6a-ed374d260c75
+  # Three more omitted for brevity.
+  pools:
+  - name: gpu-l4x4-a
+    lastAllocationTime: "2026-10-20T10:00:01.000000Z"
+    nodes:
+    - name: ip-10-0-54-161.ec2.internal
+      devices:
+        gpu.nvidia.com: 2
+    - name: ip-10-0-61-9.ec2.internal
+      devices:
+        gpu.nvidia.com: 2
+```
+
+The status lists nodes, not pods, so a pod that restarts on its node doesn't
+change the status. It grows with the nodes a replica uses, not with its
+cluster's, and the API caps it at 512 nodes per pool and 32 DeviceClasses per
+node. A replica over a cap keeps the nodes or classes with the most devices,
+breaking ties by name. A device counts once toward the class its ResourceClaim requested it from, however
+many pods share the claim. Devices that no node publishes, like a
+network-attached device, don't appear. To find pods that aren't bound yet,
+compare `pods.total` with `pods.scheduled`. A pod that is being deleted is in
+neither count, and its devices aren't listed, so a replica that returns to a
+cluster it left isn't reported scheduled by its old pods.
 
 The agent records when it first saw each ResourceClaim allocated. A pool and a
 replica each report the latest of those times for their claims on the pool as

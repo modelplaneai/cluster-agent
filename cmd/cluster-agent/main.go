@@ -51,6 +51,7 @@ import (
 type cli struct {
 	Debug                   bool          `help:"Log debug messages."                                                                             short:"d"`
 	ObservationDelay        time.Duration `default:"10s"                                                                                          help:"How long to wait after the cluster changes before observing its pools. Changes made while waiting are observed together."`
+	ScaleUpBlockHold        time.Duration `default:"10m"                                                                                          help:"How long a pool's scale-up stays blocked after the cluster autoscaler last said it couldn't add a node for a pod. A pool that's out of capacity stays so after the pod that hit the stockout is deleted."`
 	MetricsBindAddress      string        `default:":8080"                                                                                        help:"The address the metrics endpoint binds to."`
 	HealthProbeBindAddress  string        `default:":8081"                                                                                        help:"The address the health probe endpoint binds to."`
 	LeaderElectionNamespace string        `help:"The namespace of the Lease that elects one agent to run. Defaults to the agent's own namespace."`
@@ -129,6 +130,7 @@ func main() {
 
 	kctx.FatalIfErrorf(poolobservation.Setup(mgr, record, flags.ObservationDelay,
 		poolobservation.WithPoolObserver(pool.NewObserver(pool.WithTolerations(tolerations))),
+		poolobservation.WithScaleUpBlockHold(flags.ScaleUpBlockHold),
 		poolobservation.WithLogger(log.With("controller", "poolobservation")),
 	), "cannot set up PoolObservation controller")
 	kctx.FatalIfErrorf(replicaobservation.Setup(mgr, record,

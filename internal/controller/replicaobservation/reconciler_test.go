@@ -191,7 +191,7 @@ func TestReconcile(t *testing.T) {
 				},
 				observation: replica.Observation{
 					Pods:  []replica.Pod{{Name: "llama-0", Scheduling: replica.Scheduled, Ready: true}},
-					Pools: []replica.Pool{{Name: "gpu", LastAllocation: allocated}},
+					Pools: []replica.Pool{{Name: "gpu", LastAllocation: allocated, Nodes: []replica.Node{{Name: "node-a", Devices: map[string]int32{"gpu.nvidia.com": 1}}}}},
 				},
 			},
 			want: want{
@@ -202,7 +202,7 @@ func TestReconcile(t *testing.T) {
 						{Type: v1alpha1.TypeReady, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonPodsReady, ObservedGeneration: 1, LastTransitionTime: now},
 					},
 					Pods:  v1alpha1.PodCounts{Total: 1, Scheduled: 1, Ready: 1},
-					Pools: []v1alpha1.AllocatedPool{{Name: "gpu", LastAllocationTime: metav1.NewMicroTime(allocated)}},
+					Pools: []v1alpha1.AllocatedPool{{Name: "gpu", LastAllocationTime: metav1.NewMicroTime(allocated), Nodes: []v1alpha1.AllocatedNode{{Name: "node-a", Devices: map[string]int32{"gpu.nvidia.com": 1}}}}},
 				},
 			},
 		},

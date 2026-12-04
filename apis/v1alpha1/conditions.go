@@ -47,10 +47,11 @@ const (
 
 // Reasons for a pool's ScaleUpBlocked condition.
 const (
-	ReasonNoUnschedulablePods = "NoUnschedulablePods"
-	ReasonScaleUpTriggered    = "ScaleUpTriggered"
-	ReasonScaleUpNotTriggered = "ScaleUpNotTriggered"
-	ReasonNoAutoscalerEvents  = "NoAutoscalerEvents"
+	ReasonNoUnschedulablePods    = "NoUnschedulablePods"
+	ReasonScaleUpTriggered       = "ScaleUpTriggered"
+	ReasonScaleUpNotTriggered    = "ScaleUpNotTriggered"
+	ReasonScaleUpRecentlyBlocked = "ScaleUpRecentlyBlocked"
+	ReasonNoAutoscalerEvents     = "NoAutoscalerEvents"
 )
 
 // Reasons for a ReplicaObservation's Scheduled and Ready conditions.

@@ -77,9 +77,10 @@ spec:
                   Conditions of the pool. Healthy is False when any of the pool's nodes
                   is not ready or cordoned, or any of its devices is tainted.
                   ScaleUpBlocked is True when the cluster autoscaler reports it can't add
-                  nodes for an unschedulable pod. Both are Unknown, and the status reports
-                  no nodes or devices, when the agent can't observe the pool. Each
-                  condition's lastTransitionTime is when its status last changed.
+                  nodes for an unschedulable pod, and for a while after it last did. Both
+                  are Unknown, and the status reports no nodes or devices, when the agent
+                  can't observe the pool. Each condition's lastTransitionTime is when its
+                  status last changed.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -270,6 +271,16 @@ spec:
                   deallocated. So NodesByFreeDevices accounts for the devices of a
                   ReplicaObservation whose lastAllocationTime for the pool is no later than
                   this, unless they've since been deallocated.
+                format: date-time
+                type: string
+              lastScaleUpBlockedTime:
+                description: |-
+                  LastScaleUpBlockedTime is when the cluster autoscaler last reported that
+                  it couldn't add a node for an unschedulable pod in the pool. The
+                  ScaleUpBlocked condition stays True for a while after that, even once the
+                  pod is gone, because a pool that's out of capacity stays so after the
+                  replica that hit the stockout gives up. A report that the autoscaler is
+                  adding a node clears it.
                 format: date-time
                 type: string
               nodes:

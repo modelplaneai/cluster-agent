@@ -275,6 +275,44 @@ spec:
                         label.'
                       maxLength: 63
                       type: string
+                    nodes:
+                      description: |-
+                        Nodes are the pool's nodes the replica's devices are attached to, with how
+                        many devices of each DeviceClass the replica uses on each. A device counts
+                        once, toward the class its ResourceClaim requested it from, however many
+                        pods use the claim. A device that no node publishes, like a
+                        network-attached one, doesn't appear.
+
+                        The list is truncated to 512 nodes, keeping those with the most devices and
+                        breaking ties by name. The fleet scheduler may then count fewer devices
+                        freed by stopping the replica than it would.
+                      items:
+                        description: An AllocatedNode is a node some of a replica's
+                          devices are attached to.
+                        properties:
+                          devices:
+                            additionalProperties:
+                              format: int32
+                              type: integer
+                            description: |-
+                              Devices counts the replica's devices on the node, keyed by the
+                              DeviceClass they were requested from. It's truncated to 32
+                              classes, keeping those with the most devices and breaking ties by name.
+                            maxProperties: 32
+                            type: object
+                          name:
+                            description: Name of the node.
+                            maxLength: 253
+                            type: string
+                        required:
+                        - devices
+                        - name
+                        type: object
+                      maxItems: 512
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
                   required:
                   - lastAllocationTime
                   - name
