@@ -265,6 +265,10 @@ func (in *PoolObservationStatus) DeepCopyInto(out *PoolObservationStatus) {
 		in, out := &in.LastAllocationTime, &out.LastAllocationTime
 		*out = (*in).DeepCopy()
 	}
+	if in.LastScaleUpBlockedTime != nil {
+		in, out := &in.LastScaleUpBlockedTime, &out.LastScaleUpBlockedTime
+		*out = (*in).DeepCopy()
+	}
 	if in.ExtendedResources != nil {
 		in, out := &in.ExtendedResources, &out.ExtendedResources
 		*out = make(map[corev1.ResourceName]resource.Quantity, len(*in))
