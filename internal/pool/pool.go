@@ -170,6 +170,10 @@ type UnschedulablePod struct {
 
 	// ScaleUpMessage is the message of the event that carried the verdict.
 	ScaleUpMessage string
+
+	// ScaleUpTime is when that event last happened. It's zero when the
+	// autoscaler hasn't emitted one.
+	ScaleUpTime time.Time
 }
 
 // Membership records which nodes are in a pool.
@@ -426,6 +430,7 @@ func UnschedulablePods(pool string, pods []corev1.Pod, events []corev1.Event) []
 				pp.ScaleUp = ScaleUpTriggered
 			}
 			pp.ScaleUpMessage = e.Message
+			pp.ScaleUpTime = EventTime(e)
 		}
 		unschedulable = append(unschedulable, pp)
 	}

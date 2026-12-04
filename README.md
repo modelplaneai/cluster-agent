@@ -55,6 +55,7 @@ status:
       gpu.nvidia.com: 1
     nodes: 1
   lastAllocationTime: "2026-10-20T10:05:40.318204Z"
+  lastScaleUpBlockedTime: "2026-10-20T10:07:12Z"
 ```
 
 The fleet scheduler uses `nodesByFreeDevices` to check whether a replica fits
@@ -63,9 +64,22 @@ a pod claiming one GPU fits, and one claiming two doesn't. Nodes share a bucket
 only when they have the same number of free devices of every class, so a pod
 that claims GPUs and network devices fits only a node with enough of both. The
 histogram's size depends on devices per node, not on how many nodes the pool
-has. `ScaleUpBlocked` says the cluster autoscaler won't add a node for a pinned
-pod. The pool's `attributes` show what hardware it really has, to check against
+has. The pool's `attributes` show what hardware it really has, to check against
 its InferenceClass.
+
+`ScaleUpBlocked` says the cluster autoscaler won't add a node for a pinned pod,
+so the pool's room to grow is empty. It's True while a pod's latest
+cluster-autoscaler event is `NotTriggerScaleUp`, and for 10 minutes after the
+latest such event (`--scale-up-block-hold`), with reason
+`ScaleUpRecentlyBlocked`. The hold covers the gap after a replica stuck on a
+stocked-out pool gives up and its pods go: without it the pool would report room
+to grow again, and the scheduler would place the next replica there.
+`lastScaleUpBlockedTime` records the event's time, so an agent restart doesn't
+lose the hold. A `TriggeredScaleUp` event ends the hold early, unless another
+pod's latest event is `NotTriggerScaleUp`. The 10 minute default is twice the
+default 5 minute backoff the cluster autoscaler applies after a failed scale-up.
+The agent only reads cluster-autoscaler events, so on a cluster that runs
+another autoscaler, such as Karpenter, the condition never becomes True.
 
 A `ReplicaObservation` reports on the pods its selector matches.
 

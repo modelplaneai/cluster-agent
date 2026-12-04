@@ -81,6 +81,8 @@ func TestReconcile(t *testing.T) {
 		interceptor interceptor.Funcs
 		observation pool.Observation
 		observeErr  error
+		now         time.Time
+		hold        time.Duration
 	}
 	// What the reconciler asked its observer to observe.
 	type observed struct {
@@ -245,6 +247,57 @@ func TestReconcile(t *testing.T) {
 				},
 			},
 		},
+		"HoldsScaleUpBlocked": {
+			reason: "A pool the autoscaler recently couldn't scale up stays blocked with no pod waiting, and the reconciler should come back when the hold ends, because nothing in the cluster changes then.",
+			params: params{
+				objects: []client.Object{
+					&v1alpha1.PoolObservation{
+						ObjectMeta: meta,
+						Spec:       spec,
+						Status:     v1alpha1.PoolObservationStatus{LastScaleUpBlockedTime: new(metav1.NewMicroTime(allocated))},
+					},
+				},
+				now:  allocated.Add(4 * time.Minute),
+				hold: 10 * time.Minute,
+			},
+			want: want{
+				r:        reconcile.Result{RequeueAfter: 6 * time.Minute},
+				observed: observed{Pool: "gpu"},
+				status: &v1alpha1.PoolObservationStatus{
+					ObservedGeneration: 1,
+					Conditions: []metav1.Condition{
+						{Type: v1alpha1.TypeHealthy, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonPoolHealthy, ObservedGeneration: 1, LastTransitionTime: now},
+						{Type: v1alpha1.TypeScaleUpBlocked, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonScaleUpRecentlyBlocked, Message: "the cluster autoscaler last couldn't add a node at 2026-09-01T00:00:00Z, and the pool stays blocked until 2026-09-01T00:10:00Z", ObservedGeneration: 1, LastTransitionTime: now},
+					},
+					LastScaleUpBlockedTime: new(metav1.NewMicroTime(allocated)),
+				},
+			},
+		},
+		"ReleasesScaleUpBlocked": {
+			reason: "A pool whose hold has ended should be reported unblocked, without a requeue.",
+			params: params{
+				objects: []client.Object{
+					&v1alpha1.PoolObservation{
+						ObjectMeta: meta,
+						Spec:       spec,
+						Status:     v1alpha1.PoolObservationStatus{LastScaleUpBlockedTime: new(metav1.NewMicroTime(allocated))},
+					},
+				},
+				now:  allocated.Add(10 * time.Minute),
+				hold: 10 * time.Minute,
+			},
+			want: want{
+				observed: observed{Pool: "gpu"},
+				status: &v1alpha1.PoolObservationStatus{
+					ObservedGeneration: 1,
+					Conditions: []metav1.Condition{
+						{Type: v1alpha1.TypeHealthy, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonPoolHealthy, ObservedGeneration: 1, LastTransitionTime: now},
+						{Type: v1alpha1.TypeScaleUpBlocked, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonNoUnschedulablePods, ObservedGeneration: 1, LastTransitionTime: now},
+					},
+					LastScaleUpBlockedTime: new(metav1.NewMicroTime(allocated)),
+				},
+			},
+		},
 		"StatusRejected": {
 			reason: "A status the API server rejects as invalid should be reported as unknown conditions rather than retried.",
 			params: params{
@@ -336,7 +389,7 @@ func TestReconcile(t *testing.T) {
 				Build()
 			gotObserved := observed{}
 			record := allocation.NewRecord(func(_ context.Context) (time.Time, error) { return time.Time{}, nil }, allocation.WithClock(func() time.Time { return allocated }))
-			r := NewReconciler(c, record, WithPoolObserver(PoolObserverFn(func(_ context.Context, name string, in pool.Inputs) (pool.Observation, error) {
+			r := NewReconciler(c, record, WithClock(func() time.Time { return tc.params.now }), WithScaleUpBlockHold(tc.params.hold), WithPoolObserver(PoolObserverFn(func(_ context.Context, name string, in pool.Inputs) (pool.Observation, error) {
 				gotObserved = observed{Pool: name, Inputs: in}
 				return tc.params.observation, tc.params.observeErr
 			})))

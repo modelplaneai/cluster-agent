@@ -13,6 +13,13 @@ debug: false
 # Changes made while waiting are observed together.
 observationDelay: 10s
 
+# How long a pool's scale-up stays blocked after the cluster autoscaler last
+# said it couldn't add a node for a pod. A pool that's out of capacity stays so
+# after the pod that hit the stockout is deleted, so Modelplane shouldn't count
+# its room to grow again straight away. The default is twice the cluster
+# autoscaler's default 5 minute backoff after a failed scale-up.
+scaleUpBlockHold: 10m
+
 # Taints Modelplane's pods tolerate, as key[=value]:effect. A taint without a
 # value matches any value. A node with any other NoSchedule or NoExecute taint
 # doesn't count as schedulable.

@@ -112,6 +112,7 @@ func TestObservePool(t *testing.T) {
 						NamespacedName: types.NamespacedName{Namespace: "ml-test", Name: "too-big-5859cf75cf-jzm8n"},
 						ScaleUp:        ScaleUpNotTriggered,
 						ScaleUpMessage: "pod didn't trigger scale-up: 1 node(s) didn't match Pod's node affinity/selector, 1 not ready for scale-up, 1 max node group size reached",
+						ScaleUpTime:    time.Date(2026, 10, 1, 4, 40, 37, 0, time.UTC),
 					},
 				},
 			},
@@ -136,6 +137,7 @@ func TestObservePool(t *testing.T) {
 						NamespacedName: types.NamespacedName{Namespace: "ml-test", Name: "too-big-5859cf75cf-jzm8n"},
 						ScaleUp:        ScaleUpNotTriggered,
 						ScaleUpMessage: "pod didn't trigger scale-up: 1 node(s) didn't match Pod's node affinity/selector, 1 not ready for scale-up, 1 max node group size reached",
+						ScaleUpTime:    time.Date(2026, 10, 1, 4, 45, 42, 0, time.UTC),
 					},
 				},
 			},
@@ -158,6 +160,7 @@ func TestObservePool(t *testing.T) {
 						NamespacedName: types.NamespacedName{Namespace: "ml-test", Name: "too-big-5859cf75cf-jzm8n"},
 						ScaleUp:        ScaleUpNotTriggered,
 						ScaleUpMessage: "pod didn't trigger scale-up: 1 node(s) didn't match Pod's node affinity/selector, 1 not ready for scale-up, 1 max node group size reached",
+						ScaleUpTime:    time.Date(2026, 10, 1, 4, 45, 42, 0, time.UTC),
 					},
 				},
 			},
@@ -170,6 +173,7 @@ func TestObservePool(t *testing.T) {
 					{
 						NamespacedName: types.NamespacedName{Namespace: "ml-test", Name: "stocked-out-db588bffc-bzgt8"},
 						ScaleUp:        ScaleUpNotTriggered,
+						ScaleUpTime:    time.Date(2026, 10, 1, 4, 45, 52, 0, time.UTC),
 						ScaleUpMessage: "pod didn't trigger scale-up: 1 max node group size reached, 1 node(s) didn't match Pod's node affinity/selector, 1 not ready for scale-up",
 					},
 				},
@@ -851,7 +855,7 @@ func TestUnschedulablePods(t *testing.T) {
 		want   []UnschedulablePod
 	}{
 		"Unschedulable": {
-			reason: "A pod pinned to the pool that the scheduler can't place should report the autoscaler's verdict on it.",
+			reason: "A pod pinned to the pool that the scheduler can't place should report the time of the autoscaler's verdict on it.",
 			args: args{
 				pool: "gpu",
 				pods: []corev1.Pod{{
@@ -871,6 +875,7 @@ func TestUnschedulablePods(t *testing.T) {
 				NamespacedName: types.NamespacedName{Namespace: "ml", Name: "llama-0"},
 				ScaleUp:        ScaleUpNotTriggered,
 				ScaleUpMessage: "pod didn't trigger scale-up",
+				ScaleUpTime:    eventTime,
 			}},
 		},
 		"Terminating": {

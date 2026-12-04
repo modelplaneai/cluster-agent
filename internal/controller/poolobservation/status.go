@@ -22,6 +22,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,7 +33,9 @@ import (
 
 // Status returns the PoolObservation status that reports the supplied pool. A
 // condition keeps its existing lastTransitionTime unless its status changed.
-func Status(existing v1alpha1.PoolObservationStatus, generation int64, observed pool.Observation) v1alpha1.PoolObservationStatus {
+// The pool's scale-up stays blocked for the supplied hold after the cluster
+// autoscaler last said it couldn't add a node, as of the supplied time.
+func Status(existing v1alpha1.PoolObservationStatus, generation int64, observed pool.Observation, now time.Time, hold time.Duration) v1alpha1.PoolObservationStatus {
 	// Condition is a struct of values, so a shallow clone is a deep copy.
 	status := v1alpha1.PoolObservationStatus{
 		ObservedGeneration: generation,
@@ -62,7 +65,9 @@ func Status(existing v1alpha1.PoolObservationStatus, generation int64, observed 
 	healthy.ObservedGeneration = generation
 	meta.SetStatusCondition(&status.Conditions, healthy)
 
-	blocked := ScaleUpBlocked(observed)
+	status.LastScaleUpBlockedTime = LastScaleUpBlocked(existing.LastScaleUpBlockedTime, observed)
+
+	blocked := ScaleUpBlocked(observed, status.LastScaleUpBlockedTime, now, hold)
 	blocked.ObservedGeneration = generation
 	meta.SetStatusCondition(&status.Conditions, blocked)
 
@@ -72,13 +77,15 @@ func Status(existing v1alpha1.PoolObservationStatus, generation int64, observed 
 // FailedStatus returns the PoolObservation status that reports the pool
 // couldn't be observed. Its conditions become Unknown, and it reports no
 // nodes or devices. It keeps the existing allocation time, which never goes
-// back.
+// back, and the time scale-up was last blocked, so a pool that recovers
+// doesn't forget it.
 func FailedStatus(existing v1alpha1.PoolObservationStatus, generation int64, err error) v1alpha1.PoolObservationStatus {
 	// Condition is a struct of values, so a shallow clone is a deep copy.
 	status := v1alpha1.PoolObservationStatus{
-		ObservedGeneration: generation,
-		Conditions:         slices.Clone(existing.Conditions),
-		LastAllocationTime: existing.LastAllocationTime,
+		ObservedGeneration:     generation,
+		Conditions:             slices.Clone(existing.Conditions),
+		LastAllocationTime:     existing.LastAllocationTime,
+		LastScaleUpBlockedTime: existing.LastScaleUpBlockedTime,
 	}
 	for _, t := range []string{v1alpha1.TypeHealthy, v1alpha1.TypeScaleUpBlocked} {
 		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
@@ -172,36 +179,83 @@ func Healthy(p pool.Observation) metav1.Condition {
 	}
 }
 
-// ScaleUpBlocked returns a pool's ScaleUpBlocked condition. It's True when
-// the cluster autoscaler's latest verdict on any of the pool's unschedulable
-// pods is that it can't add a node for it.
-func ScaleUpBlocked(p pool.Observation) metav1.Condition {
-	cond := metav1.Condition{Type: v1alpha1.TypeScaleUpBlocked}
-
-	if len(p.UnschedulablePods) == 0 {
-		cond.Status = metav1.ConditionFalse
-		cond.Reason = v1alpha1.ReasonNoUnschedulablePods
-		return cond
+// LastScaleUpBlocked returns when the cluster autoscaler last said it couldn't
+// add a node for an unschedulable pod in a pool, given the time the pool's
+// status already reports. A pod's verdict carries the time of the autoscaler's
+// event, not of the observation, so observing a pool again changes nothing.
+// The time is cleared when the autoscaler is adding a node, and kept when no
+// pod has a verdict.
+func LastScaleUpBlocked(existing *metav1.MicroTime, observed pool.Observation) *metav1.MicroTime {
+	var blocked time.Time
+	for _, pp := range observed.UnschedulablePods {
+		if pp.ScaleUp == pool.ScaleUpNotTriggered && pp.ScaleUpTime.After(blocked) {
+			blocked = pp.ScaleUpTime
+		}
 	}
 
-	if i := slices.IndexFunc(p.UnschedulablePods, func(pp pool.UnschedulablePod) bool { return pp.ScaleUp == pool.ScaleUpNotTriggered }); i >= 0 {
-		pp := p.UnschedulablePods[i]
+	// A pod the autoscaler can't add a node for outweighs one it can, as in
+	// ScaleUpBlocked.
+	switch {
+	case !blocked.IsZero():
+		if existing != nil && existing.After(blocked) {
+			return existing
+		}
+		return new(metav1.NewMicroTime(blocked))
+	case firstWith(observed.UnschedulablePods, pool.ScaleUpTriggered) != nil:
+		return nil
+	default:
+		return existing
+	}
+}
+
+// ScaleUpBlocked returns a pool's ScaleUpBlocked condition. It's True when
+// the cluster autoscaler's latest verdict on any of the pool's unschedulable
+// pods is that it can't add a node for it. It's also True while the supplied
+// time, when the autoscaler last said so, is within the supplied hold of now,
+// unless the autoscaler is adding a node. The hold keeps a pool blocked after
+// the pod that found it out is deleted, rather than reporting room that the
+// autoscaler already failed to provide.
+func ScaleUpBlocked(observed pool.Observation, last *metav1.MicroTime, now time.Time, hold time.Duration) metav1.Condition {
+	cond := metav1.Condition{Type: v1alpha1.TypeScaleUpBlocked}
+
+	if pp := firstWith(observed.UnschedulablePods, pool.ScaleUpNotTriggered); pp != nil {
 		cond.Status = metav1.ConditionTrue
 		cond.Reason = v1alpha1.ReasonScaleUpNotTriggered
 		cond.Message = fmt.Sprintf("pod %s: %s", pp.NamespacedName, pp.ScaleUpMessage)
 		return cond
 	}
 
-	if i := slices.IndexFunc(p.UnschedulablePods, func(pp pool.UnschedulablePod) bool { return pp.ScaleUp == pool.ScaleUpTriggered }); i >= 0 {
-		pp := p.UnschedulablePods[i]
+	if pp := firstWith(observed.UnschedulablePods, pool.ScaleUpTriggered); pp != nil {
 		cond.Status = metav1.ConditionFalse
 		cond.Reason = v1alpha1.ReasonScaleUpTriggered
 		cond.Message = fmt.Sprintf("pod %s: %s", pp.NamespacedName, pp.ScaleUpMessage)
 		return cond
 	}
 
+	if last != nil && now.Before(last.Add(hold)) {
+		cond.Status = metav1.ConditionTrue
+		cond.Reason = v1alpha1.ReasonScaleUpRecentlyBlocked
+		cond.Message = fmt.Sprintf("the cluster autoscaler last couldn't add a node at %s, and the pool stays blocked until %s", last.UTC().Format(time.RFC3339), last.Add(hold).UTC().Format(time.RFC3339))
+		return cond
+	}
+
+	if len(observed.UnschedulablePods) == 0 {
+		cond.Status = metav1.ConditionFalse
+		cond.Reason = v1alpha1.ReasonNoUnschedulablePods
+		return cond
+	}
+
 	cond.Status = metav1.ConditionUnknown
 	cond.Reason = v1alpha1.ReasonNoAutoscalerEvents
-	cond.Message = fmt.Sprintf("%d pods are unschedulable, but no cluster autoscaler has reported on them", len(p.UnschedulablePods))
+	cond.Message = fmt.Sprintf("%d pods are unschedulable, but no cluster autoscaler has reported on them", len(observed.UnschedulablePods))
 	return cond
+}
+
+// firstWith returns the first of the pods whose latest cluster autoscaler
+// verdict is v, or nil if there isn't one.
+func firstWith(pods []pool.UnschedulablePod, v pool.ScaleUp) *pool.UnschedulablePod {
+	if i := slices.IndexFunc(pods, func(pp pool.UnschedulablePod) bool { return pp.ScaleUp == v }); i >= 0 {
+		return &pods[i]
+	}
+	return nil
 }
