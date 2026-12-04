@@ -77,6 +77,19 @@ type Pool struct {
 	// LastAllocation is the latest time the agent first saw one of the
 	// replica's claims that hold devices on the pool allocated.
 	LastAllocation time.Time
+
+	// Nodes are the pool's nodes the replica's devices are attached to, sorted
+	// by name.
+	Nodes []Node
+}
+
+// A Node is a node some of a replica's devices are attached to.
+type Node struct {
+	Name string
+
+	// Devices counts the replica's devices on the node by the DeviceClass they
+	// were requested from.
+	Devices map[string]int32
 }
 
 // Scheduling is how far the scheduler got placing a pod.
@@ -166,6 +179,23 @@ func Observe(inputs Inputs) Observation {
 		observation.Pods = append(observation.Pods, pod)
 	}
 
+	observation.Devices, observation.Pools = observeDevices(inputs, allocated)
+
+	slices.SortFunc(observation.Pods, func(a, b Pod) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(observation.Pools, func(a, b Pool) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(observation.Devices, func(a, b Device) int {
+		return cmp.Or(
+			strings.Compare(a.ID.Driver, b.ID.Driver),
+			strings.Compare(a.ID.Pool, b.ID.Pool),
+			strings.Compare(a.ID.Device, b.ID.Device),
+		)
+	})
+	return observation
+}
+
+// observeDevices returns the devices the supplied allocated claims have
+// allocated, and the pools whose nodes they're attached to.
+func observeDevices(inputs Inputs, allocated map[*resourcev1.ResourceClaim]bool) ([]Device, []Pool) {
 	// A replica's devices come from a few of the cluster's DRA pools, so only
 	// index the devices those pools publish.
 	type driverPool struct{ driver, pool string }
@@ -183,37 +213,57 @@ func Observe(inputs Inputs) Observation {
 	}
 	devices := dra.Devices(published)
 
+	var observed []Device
 	seen := map[dra.DeviceID]bool{}
 	latest := map[string]time.Time{}
+	// Devices by node and DeviceClass.
+	counts := map[poolNode]map[string]int32{}
 	for c := range allocated {
+		classes := dra.ClassByDevice(c)
 		for _, id := range dra.Allocations(c) {
 			pd := devices[id]
-			if pool, ok := inputs.NodePools[pd.NodeName]; ok && inputs.AllocatedAt[c.UID].After(latest[pool]) {
+			pool, inPool := inputs.NodePools[pd.NodeName]
+			if inPool && inputs.AllocatedAt[c.UID].After(latest[pool]) {
 				latest[pool] = inputs.AllocatedAt[c.UID]
 			}
 			if seen[id] {
 				continue
 			}
 			seen[id] = true
+			if class, ok := classes[id]; ok && inPool {
+				n := poolNode{pool: pool, node: pd.NodeName}
+				if counts[n] == nil {
+					counts[n] = map[string]int32{}
+				}
+				counts[n][class]++
+			}
 			d := Device{ID: id, NodeName: pd.NodeName}
 			d.UUID, _ = pd.StringAttribute("uuid")
-			observation.Devices = append(observation.Devices, d)
+			observed = append(observed, d)
 		}
 	}
+	nodes := poolNodes(counts)
+	pools := make([]Pool, 0, len(latest))
 	for name, t := range latest {
-		observation.Pools = append(observation.Pools, Pool{Name: name, LastAllocation: t})
+		pools = append(pools, Pool{Name: name, LastAllocation: t, Nodes: nodes[name]})
 	}
+	return observed, pools
+}
 
-	slices.SortFunc(observation.Pods, func(a, b Pod) int { return strings.Compare(a.Name, b.Name) })
-	slices.SortFunc(observation.Pools, func(a, b Pool) int { return strings.Compare(a.Name, b.Name) })
-	slices.SortFunc(observation.Devices, func(a, b Device) int {
-		return cmp.Or(
-			strings.Compare(a.ID.Driver, b.ID.Driver),
-			strings.Compare(a.ID.Pool, b.ID.Pool),
-			strings.Compare(a.ID.Device, b.ID.Device),
-		)
-	})
-	return observation
+// A poolNode identifies a node in a Modelplane pool.
+type poolNode struct{ pool, node string }
+
+// poolNodes returns the nodes in each pool, sorted by name, from how many
+// devices of each DeviceClass are on each node.
+func poolNodes(counts map[poolNode]map[string]int32) map[string][]Node {
+	nodes := map[string][]Node{}
+	for n, devices := range counts {
+		nodes[n.pool] = append(nodes[n.pool], Node{Name: n.node, Devices: devices})
+	}
+	for _, ns := range nodes {
+		slices.SortFunc(ns, func(a, b Node) int { return strings.Compare(a.Name, b.Name) })
+	}
+	return nodes
 }
 
 // Finished returns true if the pod has run to completion, like an evicted pod.

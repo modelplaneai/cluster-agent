@@ -17,8 +17,11 @@ limitations under the License.
 package replicaobservation
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -66,7 +69,9 @@ func Status(existing v1alpha1.ReplicaObservationStatus, generation int64, observ
 		})
 	}
 	for _, p := range observed.Pools {
-		status.Pools = append(status.Pools, v1alpha1.AllocatedPool{Name: p.Name, LastAllocationTime: metav1.NewMicroTime(p.LastAllocation)})
+		pool := v1alpha1.AllocatedPool{Name: p.Name, LastAllocationTime: metav1.NewMicroTime(p.LastAllocation)}
+		pool.Nodes = AllocatedNodes(p.Nodes)
+		status.Pools = append(status.Pools, pool)
 	}
 
 	scheduled := Scheduled(observed)
@@ -78,6 +83,46 @@ func Status(existing v1alpha1.ReplicaObservationStatus, generation int64, observ
 	meta.SetStatusCondition(&status.Conditions, ready)
 
 	return status
+}
+
+// AllocatedNodes returns the supplied nodes as they appear in a status. The
+// API limits how many nodes a pool lists, and how many DeviceClasses a node
+// lists, and the API server rejects a status that exceeds them. A replica
+// that does keeps the nodes and classes with the most devices, breaking ties
+// by name, so the same observation always yields the same status.
+func AllocatedNodes(nodes []replica.Node) []v1alpha1.AllocatedNode {
+	if len(nodes) == 0 {
+		return nil
+	}
+	total := func(n replica.Node) int32 {
+		var t int32
+		for _, c := range n.Devices {
+			t += c
+		}
+		return t
+	}
+	nodes = slices.Clone(nodes)
+	slices.SortFunc(nodes, func(a, b replica.Node) int {
+		return cmp.Or(cmp.Compare(total(b), total(a)), strings.Compare(a.Name, b.Name))
+	})
+	nodes = nodes[:min(len(nodes), v1alpha1.MaxNodesPerPool)]
+	slices.SortFunc(nodes, func(a, b replica.Node) int { return strings.Compare(a.Name, b.Name) })
+
+	out := make([]v1alpha1.AllocatedNode, 0, len(nodes))
+	for _, n := range nodes {
+		devices := maps.Clone(n.Devices)
+		if len(devices) > v1alpha1.MaxDeviceClassesPerNode {
+			classes := slices.Collect(maps.Keys(devices))
+			slices.SortFunc(classes, func(a, b string) int {
+				return cmp.Or(cmp.Compare(devices[b], devices[a]), strings.Compare(a, b))
+			})
+			for _, c := range classes[v1alpha1.MaxDeviceClassesPerNode:] {
+				delete(devices, c)
+			}
+		}
+		out = append(out, v1alpha1.AllocatedNode{Name: n.Name, Devices: devices})
+	}
+	return out
 }
 
 // FailedStatus returns the ReplicaObservation status that reports the replica

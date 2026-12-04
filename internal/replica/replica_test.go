@@ -37,6 +37,11 @@ import (
 
 var equateQuantities = cmp.Comparer(func(a, b resource.Quantity) bool { return a.Cmp(b) == 0 })
 
+// gpuClaimSpec is the spec of a claim for one GPU.
+var gpuClaimSpec = resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{
+	{Name: "gpu", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "gpu.nvidia.com"}},
+}}}
+
 // The testdata directory holds objects captured from an EKS cluster with one
 // g6.12xlarge node (4 NVIDIA L4 GPUs). Each replica in the ml-test namespace
 // is one pod labelled with modelplane.ai/replica:
@@ -73,7 +78,7 @@ func TestObserve(t *testing.T) {
 		want   Observation
 	}{
 		"OneGPU": {
-			reason: "A running replica should report its pod, the device allocated to it, and when the device's pool was allocated to it.",
+			reason: "A running replica should report its pod, the device allocated to it, when the device's pool was allocated to it, and the node the device is on.",
 			in:     Inputs{Pods: selected["one-gpu"], Claims: claims, Slices: rslices, NodePools: nodePools, AllocatedAt: allocatedAt},
 			want: Observation{
 				Pods: []Pod{
@@ -86,11 +91,11 @@ func TestObserve(t *testing.T) {
 						UUID:     "GPU-22d002d7-9f44-8df8-be6a-ed374d260c75",
 					},
 				},
-				Pools: []Pool{{Name: "gpu-l4x4-a", LastAllocation: start}},
+				Pools: []Pool{{Name: "gpu-l4x4-a", LastAllocation: start, Nodes: []Node{{Name: "ip-10-0-54-161.ec2.internal", Devices: map[string]int32{"gpu.nvidia.com": 1}}}}},
 			},
 		},
 		"TwoGPU": {
-			reason: "A replica with two devices should report both, sorted.",
+			reason: "A replica with two devices should report both, sorted, and count them on their node.",
 			in:     Inputs{Pods: selected["two-gpu"], Claims: claims, Slices: rslices, NodePools: nodePools, AllocatedAt: allocatedAt},
 			want: Observation{
 				Pods: []Pod{
@@ -108,7 +113,7 @@ func TestObserve(t *testing.T) {
 						UUID:     "GPU-df9aa0e4-eeb5-f9ec-3eb8-2c20dd4df42d",
 					},
 				},
-				Pools: []Pool{{Name: "gpu-l4x4-a", LastAllocation: start.Add(time.Second)}},
+				Pools: []Pool{{Name: "gpu-l4x4-a", LastAllocation: start.Add(time.Second), Nodes: []Node{{Name: "ip-10-0-54-161.ec2.internal", Devices: map[string]int32{"gpu.nvidia.com": 2}}}}},
 			},
 		},
 		"Unschedulable": {
@@ -191,6 +196,139 @@ func TestObserve(t *testing.T) {
 				Pods: []Pod{{Name: "llama-0", Scheduling: Scheduled, UnallocatedClaims: []string{"llama-0-gpu"}}},
 			},
 		},
+		"NodeDevicesByClass": {
+			reason: "A replica should count its devices on each node by the class they were requested from, once each however many pods share their claim. Pods that hold no devices, pods that aren't bound, and devices no node publishes shouldn't appear. Worker-1 and worker-1b share a claim.",
+			in: Inputs{
+				Pods: []corev1.Pod{
+					{
+						ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "router"},
+						Spec: corev1.PodSpec{
+							NodeName:       "node-a",
+							ResourceClaims: []corev1.PodResourceClaim{{Name: "shared", ResourceClaimName: new("shared-nic")}},
+						},
+					},
+					{
+						ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "worker-0"},
+						Spec: corev1.PodSpec{
+							NodeName: "node-b",
+							ResourceClaims: []corev1.PodResourceClaim{
+								{Name: "shared", ResourceClaimName: new("shared-nic")},
+								{Name: "gpu", ResourceClaimName: new("worker-0-gpu")},
+							},
+						},
+					},
+					{
+						ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "worker-1"},
+						Spec: corev1.PodSpec{
+							NodeName:       "node-c",
+							ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: new("worker-1-gpu")}},
+						},
+					},
+					{
+						ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "worker-1b"},
+						Spec: corev1.PodSpec{
+							NodeName:       "node-c",
+							ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: new("worker-1-gpu")}},
+						},
+					},
+					{
+						ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "worker-2"},
+						Spec:       corev1.PodSpec{ResourceClaims: []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: new("worker-2-gpu")}}},
+					},
+				},
+				Claims: []resourcev1.ResourceClaim{
+					{
+						ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "worker-0-gpu", UID: "worker-0-gpu"},
+						Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{
+							{Name: "gpus", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "gpu.nvidia.com", Count: 2}},
+							{Name: "monitor", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "gpu.nvidia.com", AdminAccess: new(true)}},
+							{Name: "any", FirstAvailable: []resourcev1.DeviceSubRequest{
+								{Name: "h100", DeviceClassName: "gpu-h100.nvidia.com"},
+								{Name: "l4", DeviceClassName: "gpu-l4.nvidia.com"},
+							}},
+						}}},
+						Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+							Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{
+								{Request: "gpus", Driver: "gpu.nvidia.com", Pool: "node-b", Device: "gpu-0"},
+								{Request: "gpus", Driver: "gpu.nvidia.com", Pool: "node-b", Device: "gpu-1"},
+								{Request: "monitor", Driver: "gpu.nvidia.com", Pool: "node-b", Device: "gpu-2", AdminAccess: new(true)},
+								{Request: "any/l4", Driver: "gpu.nvidia.com", Pool: "node-b", Device: "gpu-3"},
+							}},
+						}},
+					},
+					{
+						ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "worker-1-gpu", UID: "worker-1-gpu"},
+						Spec:       gpuClaimSpec,
+						Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+							Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{
+								{Request: "gpu", Driver: "gpu.nvidia.com", Pool: "node-c", Device: "gpu-0"},
+							}},
+						}},
+					},
+					{
+						ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "shared-nic", UID: "shared-nic"},
+						Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{
+							{Name: "nic", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "nic.example.org"}},
+						}}},
+						Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+							Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{
+								{Request: "nic", Driver: "nic.example.org", Pool: "fabric", Device: "nic-0"},
+							}},
+						}},
+					},
+				},
+				Slices: []resourcev1.ResourceSlice{
+					{Spec: resourcev1.ResourceSliceSpec{
+						Driver:   "gpu.nvidia.com",
+						Pool:     resourcev1.ResourcePool{Name: "node-b", ResourceSliceCount: 1},
+						NodeName: new("node-b"),
+						Devices:  []resourcev1.Device{{Name: "gpu-0"}, {Name: "gpu-1"}, {Name: "gpu-2"}, {Name: "gpu-3"}},
+					}},
+					{Spec: resourcev1.ResourceSliceSpec{
+						Driver:   "gpu.nvidia.com",
+						Pool:     resourcev1.ResourcePool{Name: "node-c", ResourceSliceCount: 1},
+						NodeName: new("node-c"),
+						Devices:  []resourcev1.Device{{Name: "gpu-0"}},
+					}},
+					{Spec: resourcev1.ResourceSliceSpec{
+						Driver:   "nic.example.org",
+						Pool:     resourcev1.ResourcePool{Name: "fabric", ResourceSliceCount: 1},
+						AllNodes: new(true),
+						Devices:  []resourcev1.Device{{Name: "nic-0"}},
+					}},
+				},
+				NodePools: map[string]string{"node-a": "gpu", "node-b": "gpu", "node-c": "gpu"},
+				AllocatedAt: map[types.UID]time.Time{
+					"worker-0-gpu": start,
+					"worker-1-gpu": start.Add(time.Second),
+					"shared-nic":   start,
+				},
+			},
+			want: Observation{
+				Pods: []Pod{
+					{Name: "router", Scheduling: Scheduled},
+					{Name: "worker-0", Scheduling: Scheduled},
+					{Name: "worker-1", Scheduling: Scheduled},
+					{Name: "worker-1b", Scheduling: Scheduled},
+					{Name: "worker-2", Scheduling: Pending, UnallocatedClaims: []string{"worker-2-gpu"}},
+				},
+				Devices: []Device{
+					{ID: dra.DeviceID{Driver: "gpu.nvidia.com", Pool: "node-b", Device: "gpu-0"}, NodeName: "node-b"},
+					{ID: dra.DeviceID{Driver: "gpu.nvidia.com", Pool: "node-b", Device: "gpu-1"}, NodeName: "node-b"},
+					{ID: dra.DeviceID{Driver: "gpu.nvidia.com", Pool: "node-b", Device: "gpu-3"}, NodeName: "node-b"},
+					{ID: dra.DeviceID{Driver: "gpu.nvidia.com", Pool: "node-c", Device: "gpu-0"}, NodeName: "node-c"},
+					{ID: dra.DeviceID{Driver: "nic.example.org", Pool: "fabric", Device: "nic-0"}},
+				},
+				Pools: []Pool{{
+					Name:           "gpu",
+					LastAllocation: start.Add(time.Second),
+					Nodes: []Node{
+						{Name: "node-b", Devices: map[string]int32{"gpu.nvidia.com": 2, "gpu-l4.nvidia.com": 1}},
+						{Name: "node-c", Devices: map[string]int32{"gpu.nvidia.com": 1}},
+					},
+				}},
+			},
+		},
 		"Finished": {
 			reason: "Pods that have run to completion, like an evicted one, shouldn't be observed, nor should a claim one still names.",
 			in: Inputs{
@@ -230,7 +368,7 @@ func TestObserve(t *testing.T) {
 			want: Observation{},
 		},
 		"SeveralPools": {
-			reason: "A replica should report the latest allocation of its claims on each pool, but not on a node in no pool.",
+			reason: "A replica should report the latest allocation of its claims on each pool, and sum its devices on each node across its pods, but not report a node in no pool.",
 			in: Inputs{
 				Pods: []corev1.Pod{
 					{
@@ -265,6 +403,7 @@ func TestObserve(t *testing.T) {
 				Claims: []resourcev1.ResourceClaim{
 					{
 						ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "prefill-0-gpu", UID: "prefill-0-gpu"},
+						Spec:       gpuClaimSpec,
 						Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
 							Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{
 								{Request: "gpu", Driver: "gpu.nvidia.com", Pool: "node-a", Device: "gpu-0"},
@@ -273,6 +412,7 @@ func TestObserve(t *testing.T) {
 					},
 					{
 						ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "prefill-1-gpu", UID: "prefill-1-gpu"},
+						Spec:       gpuClaimSpec,
 						Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
 							Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{
 								{Request: "gpu", Driver: "gpu.nvidia.com", Pool: "node-a", Device: "gpu-1"},
@@ -281,6 +421,7 @@ func TestObserve(t *testing.T) {
 					},
 					{
 						ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "decode-0-gpu", UID: "decode-0-gpu"},
+						Spec:       gpuClaimSpec,
 						Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
 							Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{
 								{Request: "gpu", Driver: "gpu.nvidia.com", Pool: "node-b", Device: "gpu-0"},
@@ -289,6 +430,7 @@ func TestObserve(t *testing.T) {
 					},
 					{
 						ObjectMeta: metav1.ObjectMeta{Namespace: "ml", Name: "decode-1-gpu", UID: "decode-1-gpu"},
+						Spec:       gpuClaimSpec,
 						Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
 							Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{
 								{Request: "gpu", Driver: "gpu.nvidia.com", Pool: "node-c", Device: "gpu-0"},
@@ -338,8 +480,8 @@ func TestObserve(t *testing.T) {
 					{ID: dra.DeviceID{Driver: "gpu.nvidia.com", Pool: "node-c", Device: "gpu-0"}, NodeName: "node-c"},
 				},
 				Pools: []Pool{
-					{Name: "decode", LastAllocation: start.Add(time.Second)},
-					{Name: "prefill", LastAllocation: start.Add(2 * time.Second)},
+					{Name: "decode", LastAllocation: start.Add(time.Second), Nodes: []Node{{Name: "node-b", Devices: map[string]int32{"gpu.nvidia.com": 1}}}},
+					{Name: "prefill", LastAllocation: start.Add(2 * time.Second), Nodes: []Node{{Name: "node-a", Devices: map[string]int32{"gpu.nvidia.com": 2}}}},
 				},
 			},
 		},

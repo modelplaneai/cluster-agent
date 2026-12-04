@@ -157,6 +157,45 @@ type AllocatedPool struct {
 	// lastAllocationTime is no earlier than this, unless they've since been
 	// deallocated.
 	LastAllocationTime metav1.MicroTime `json:"lastAllocationTime"`
+
+	// Nodes are the pool's nodes the replica's devices are attached to, with how
+	// many devices of each DeviceClass the replica uses on each. A device counts
+	// once, toward the class its ResourceClaim requested it from, however many
+	// pods use the claim. A device that no node publishes, like a
+	// network-attached one, doesn't appear.
+	//
+	// The list is truncated to 512 nodes, keeping those with the most devices and
+	// breaking ties by name. The fleet scheduler may then count fewer devices
+	// freed by stopping the replica than it would.
+	//
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=512
+	Nodes []AllocatedNode `json:"nodes,omitempty"`
+}
+
+// The most nodes a pool lists, and DeviceClasses a node lists. These match the
+// MaxItems and MaxProperties markers on AllocatedPool and AllocatedNode, which
+// can't refer to constants.
+const (
+	MaxNodesPerPool         = 512
+	MaxDeviceClassesPerNode = 32
+)
+
+// An AllocatedNode is a node some of a replica's devices are attached to.
+type AllocatedNode struct {
+	// Name of the node.
+	//
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+
+	// Devices counts the replica's devices on the node, keyed by the
+	// DeviceClass they were requested from. It's truncated to 32
+	// classes, keeping those with the most devices and breaking ties by name.
+	//
+	// +kubebuilder:validation:MaxProperties=32
+	Devices map[string]int32 `json:"devices"`
 }
 
 // ReplicaObservationList is a list of ReplicaObservations.

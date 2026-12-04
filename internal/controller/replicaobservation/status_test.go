@@ -18,6 +18,7 @@ package replicaobservation
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -51,7 +52,7 @@ func TestStatus(t *testing.T) {
 		want   v1alpha1.ReplicaObservationStatus
 	}{
 		"Serving": {
-			reason: "A replica whose pods are all scheduled and ready should report its pods, its devices, the pools they're on, and conditions that transitioned now.",
+			reason: "A replica whose pods are all scheduled and ready should report its pods, its devices, the pools they're on and the nodes in each, and conditions that transitioned now.",
 			args: args{
 				generation: 2,
 				o: replica.Observation{
@@ -63,7 +64,14 @@ func TestStatus(t *testing.T) {
 						{ID: dra.DeviceID{Driver: "gpu.nvidia.com", Pool: "node-a", Device: "gpu-0"}, NodeName: "node-a", UUID: "GPU-a"},
 						{ID: dra.DeviceID{Driver: "gpu.nvidia.com", Pool: "node-b", Device: "gpu-0"}, NodeName: "node-b"},
 					},
-					Pools: []replica.Pool{{Name: "gpu", LastAllocation: allocated}},
+					Pools: []replica.Pool{{
+						Name:           "gpu",
+						LastAllocation: allocated,
+						Nodes: []replica.Node{
+							{Name: "node-a", Devices: map[string]int32{"gpu.nvidia.com": 1, "nic.example.org": 2}},
+							{Name: "node-b", Devices: map[string]int32{"gpu.nvidia.com": 1}},
+						},
+					}},
 				},
 			},
 			want: v1alpha1.ReplicaObservationStatus{
@@ -77,7 +85,14 @@ func TestStatus(t *testing.T) {
 					{Driver: "gpu.nvidia.com", Pool: "node-a", Device: "gpu-0", NodeName: "node-a", UUID: "GPU-a"},
 					{Driver: "gpu.nvidia.com", Pool: "node-b", Device: "gpu-0", NodeName: "node-b"},
 				},
-				Pools: []v1alpha1.AllocatedPool{{Name: "gpu", LastAllocationTime: metav1.NewMicroTime(allocated)}},
+				Pools: []v1alpha1.AllocatedPool{{
+					Name:               "gpu",
+					LastAllocationTime: metav1.NewMicroTime(allocated),
+					Nodes: []v1alpha1.AllocatedNode{
+						{Name: "node-a", Devices: map[string]int32{"gpu.nvidia.com": 1, "nic.example.org": 2}},
+						{Name: "node-b", Devices: map[string]int32{"gpu.nvidia.com": 1}},
+					},
+				}},
 			},
 		},
 		"KeepsTransitionTime": {
@@ -302,6 +317,80 @@ func TestReady(t *testing.T) {
 			got := Ready(tc.o)
 			if diff := cmp.Diff(tc.want, got); diff != "" {
 				t.Errorf("\n%s\nReady(...): -want, +got:\n%s", tc.reason, diff)
+			}
+		})
+	}
+}
+
+func TestAllocatedNodes(t *testing.T) {
+	// 514 nodes with a device each, apart from node-513 with two.
+	many := make([]replica.Node, 0, 514)
+	for i := range 514 {
+		n := replica.Node{Name: fmt.Sprintf("node-%03d", i), Devices: map[string]int32{"gpu.nvidia.com": 1}}
+		if i == 513 {
+			n.Devices["gpu.nvidia.com"] = 2
+		}
+		many = append(many, n)
+	}
+	// All but node-511 and node-512, which are last by name among the nodes
+	// with the fewest devices.
+	var kept []v1alpha1.AllocatedNode
+	for _, n := range many {
+		if n.Name == "node-511" || n.Name == "node-512" {
+			continue
+		}
+		kept = append(kept, v1alpha1.AllocatedNode{Name: n.Name, Devices: n.Devices})
+	}
+
+	// 35 classes with a device each, apart from class-34 with three.
+	classes := map[string]int32{}
+	for i := range 35 {
+		classes[fmt.Sprintf("class-%02d", i)] = 1
+	}
+	classes["class-34"] = 3
+	// All but class-31, class-32 and class-33.
+	keptClasses := map[string]int32{"class-34": 3}
+	for i := range 31 {
+		keptClasses[fmt.Sprintf("class-%02d", i)] = 1
+	}
+
+	cases := map[string]struct {
+		reason string
+		nodes  []replica.Node
+		want   []v1alpha1.AllocatedNode
+	}{
+		"None": {
+			reason: "A pool with no nodes lists none.",
+			want:   nil,
+		},
+		"UnderLimits": {
+			reason: "Nodes and classes under the limits are all listed, in name order.",
+			nodes: []replica.Node{
+				{Name: "node-a", Devices: map[string]int32{"gpu.nvidia.com": 1}},
+				{Name: "node-b", Devices: map[string]int32{"gpu.nvidia.com": 2, "nic.example.org": 1}},
+			},
+			want: []v1alpha1.AllocatedNode{
+				{Name: "node-a", Devices: map[string]int32{"gpu.nvidia.com": 1}},
+				{Name: "node-b", Devices: map[string]int32{"gpu.nvidia.com": 2, "nic.example.org": 1}},
+			},
+		},
+		"TooManyNodes": {
+			reason: "A pool over the limit keeps the nodes with the most devices, then the first by name, so the API server doesn't reject the whole status.",
+			nodes:  many,
+			want:   kept,
+		},
+		"TooManyClasses": {
+			reason: "A node over the limit keeps the classes with the most devices, then the first by name.",
+			nodes:  []replica.Node{{Name: "node-a", Devices: classes}},
+			want:   []v1alpha1.AllocatedNode{{Name: "node-a", Devices: keptClasses}},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := AllocatedNodes(tc.nodes)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("\n%s\nAllocatedNodes(...): -want, +got:\n%s", tc.reason, diff)
 			}
 		})
 	}
